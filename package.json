@@ -1,0 +1,25 @@
+{
+  "name": "bot-danh-cau",
+  "version": "1.0.0",
+  "description": "Telegram bot quản lý lịch đánh cầu lông/pickleball",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^9.6.0",
+    "dotenv": "^16.4.5",
+    "drizzle-orm": "^0.30.10",
+    "grammy": "^1.26.0",
+    "node-cron": "^3.0.3"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^20.14.0",
+    "@types/node-cron": "^3.0.11",
+    "tsx": "^4.11.0",
+    "typescript": "^5.4.5"
+  }
+}
