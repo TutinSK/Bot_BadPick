@@ -16,6 +16,7 @@ import {
   sessionTypeName,
 } from '../utils/formatters';
 import { paymentStatusKeyboard } from '../keyboards/inline';
+import { buildUserListMsg } from './admin';
 import { adminKeyboard } from '../keyboards/reply';
 
 /** Upsert user khi họ tương tác qua callback (có thể chưa /start) */
@@ -24,7 +25,7 @@ function ensureUser(tgUser: {
   first_name: string;
   last_name?: string;
   username?: string;
-}): void {
+}): boolean {
   const fullName = [tgUser.first_name, tgUser.last_name]
     .filter(Boolean)
     .join(' ');
@@ -40,6 +41,9 @@ function ensureUser(tgUser: {
       set: { username: tgUser.username ?? null, fullName },
     })
     .run();
+  // Trả về false nếu user bị ban (không cho tương tác)
+  const saved = db.select().from(users).where(eq(users.userId, tgUser.id)).get();
+  return !saved?.isBanned;
 }
 
 /** Edit tin nhắn buổi trong group để cập nhật số lượng */
@@ -74,6 +78,47 @@ async function refreshSessionMessage(
   }
 }
 
+function buildRemovePlayerPanel(sessionId: number): {
+  text: string;
+  keyboard: InlineKeyboard;
+  hasPlayers: boolean;
+} {
+  const session = sessionService.getSession(sessionId);
+  if (!session) {
+    return {
+      text: '❌ Buổi không tồn tại.',
+      keyboard: new InlineKeyboard().text('❌ Đóng', 'cancel_flow'),
+      hasPlayers: false,
+    };
+  }
+
+  const players = sessionService.getRegisteredPlayers(sessionId, ['registered', 'finalized']);
+  const count = sessionService.getRegisteredCount(sessionId);
+  const emoji = sessionTypeEmoji(session.sessionType);
+  const dateStr = formatDate(session.sessionDate);
+
+  let text = `➖ <b>XÓA NGƯỜI KHỎI BUỔI #${sessionId}</b>\n`;
+  text += `${emoji} ${session.sessionType.toUpperCase()} ${dateStr} | ${count} suất\n\n`;
+
+  const keyboard = new InlineKeyboard();
+  if (players.length === 0) {
+    text += 'Hiện chưa có ai đăng ký.';
+    keyboard.text('❌ Đóng', 'cancel_flow');
+    return { text, keyboard, hasPlayers: false };
+  }
+
+  text += 'Chọn người cần xóa:';
+  players.forEach((p) => {
+    const guest = p.reg.guestCount ? ` (+${p.reg.guestCount} khách)` : '';
+    const label = `${p.user.fullName}${guest}`;
+    const btn = label.length > 48 ? `${label.slice(0, 45)}...` : label;
+    keyboard.text(`➖ ${btn}`, `remove_player:${sessionId}:${p.user.userId}`).row();
+  });
+  keyboard.text('❌ Đóng', 'cancel_flow');
+
+  return { text, keyboard, hasPlayers: true };
+}
+
 export function registerCallbackHandlers(bot: Bot): void {
   // ─── Đăng ký buổi ─────────────────────────────────────────────
   bot.callbackQuery(/^reg:(\d+)$/, async (ctx) => {
@@ -82,6 +127,12 @@ export function registerCallbackHandlers(bot: Bot): void {
     if (!tgUser) return ctx.answerCallbackQuery();
 
     ensureUser(tgUser);
+
+    // Kiểm tra banned sau khi ensureUser
+    const regUser = db.select().from(users).where(eq(users.userId, tgUser.id)).get();
+    if (regUser?.isBanned) {
+      return ctx.answerCallbackQuery({ text: '⛔ Tài khoản của bạn đã bị chặn.', show_alert: true });
+    }
 
     const result = sessionService.registerUser(sessionId, tgUser.id);
 
@@ -152,6 +203,12 @@ export function registerCallbackHandlers(bot: Bot): void {
     if (!tgUser) return ctx.answerCallbackQuery();
 
     ensureUser(tgUser);
+
+    // Kiểm tra banned sau khi ensureUser
+    const multiUser = db.select().from(users).where(eq(users.userId, tgUser.id)).get();
+    if (multiUser?.isBanned) {
+      return ctx.answerCallbackQuery({ text: '⛔ Tài khoản của bạn đã bị chặn.', show_alert: true });
+    }
 
     const session = sessionService.getSession(sessionId);
     if (!session || session.status !== 'open') {
@@ -468,6 +525,54 @@ export function registerCallbackHandlers(bot: Bot): void {
     await ctx.reply(`✅ Đã reset quỹ <b>${count} người</b> về <b>0đ</b>.`, { parse_mode: 'HTML', reply_markup: adminKeyboard });
   });
 
+  // ─── Phân trang danh sách users ───────────────────────────────
+  bot.callbackQuery(/^listusers_page:(\d+)$/, async (ctx) => {
+    const page = parseInt(ctx.match[1]);
+    const admin = db.select().from(users).where(eq(users.userId, ctx.from.id)).get();
+    if (!admin?.isAdmin) return ctx.answerCallbackQuery({ text: '⛔', show_alert: true });
+    await ctx.answerCallbackQuery();
+    const allUsers = db.select().from(users).all();
+    const { text, keyboard } = buildUserListMsg(allUsers, page);
+    try { await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: keyboard }); } catch { /* bỏ qua */ }
+  });
+
+  bot.callbackQuery('noop', async (ctx) => { await ctx.answerCallbackQuery(); });
+
+  // ─── Ban user ─────────────────────────────────────────────────
+  bot.callbackQuery(/^ban_user:(\d+)$/, async (ctx) => {
+    const targetId = parseInt(ctx.match[1]);
+    const admin = db.select().from(users).where(eq(users.userId, ctx.from.id)).get();
+    if (!admin?.isAdmin) return ctx.answerCallbackQuery({ text: '⛔', show_alert: true });
+    if (targetId === ctx.from.id) return ctx.answerCallbackQuery({ text: '⛔ Không thể tự ban chính mình.', show_alert: true });
+
+    const target = db.select().from(users).where(eq(users.userId, targetId)).get();
+    if (!target) return ctx.answerCallbackQuery({ text: 'User không tồn tại.', show_alert: true });
+
+    db.update(users).set({ isBanned: 1 }).where(eq(users.userId, targetId)).run();
+    await ctx.answerCallbackQuery({ text: `⛔ Đã ban ${target.fullName}.`, show_alert: true });
+
+    const allUsers = db.select().from(users).all();
+    const { text, keyboard } = buildUserListMsg(allUsers, 0);
+    try { await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: keyboard }); } catch { /* bỏ qua */ }
+  });
+
+  // ─── Unban user ───────────────────────────────────────────────
+  bot.callbackQuery(/^unban_user:(\d+)$/, async (ctx) => {
+    const targetId = parseInt(ctx.match[1]);
+    const admin = db.select().from(users).where(eq(users.userId, ctx.from.id)).get();
+    if (!admin?.isAdmin) return ctx.answerCallbackQuery({ text: '⛔', show_alert: true });
+
+    const target = db.select().from(users).where(eq(users.userId, targetId)).get();
+    if (!target) return ctx.answerCallbackQuery({ text: 'User không tồn tại.', show_alert: true });
+
+    db.update(users).set({ isBanned: 0 }).where(eq(users.userId, targetId)).run();
+    await ctx.answerCallbackQuery({ text: `✅ Đã unban ${target.fullName}.`, show_alert: true });
+
+    const allUsers = db.select().from(users).all();
+    const { text, keyboard } = buildUserListMsg(allUsers, 0);
+    try { await ctx.editMessageText(text, { parse_mode: 'HTML', reply_markup: keyboard }); } catch { /* bỏ qua */ }
+  });
+
   // ─── Xóa user ─────────────────────────────────────────────────
   bot.callbackQuery(/^delete_user:(\d+)$/, async (ctx) => {
     const targetId = parseInt(ctx.match[1]);
@@ -530,6 +635,52 @@ export function registerCallbackHandlers(bot: Bot): void {
     );
   });
 
+  // ─── Chọn người để xóa khỏi buổi ────────────────────────────
+  bot.callbackQuery(/^remove_select:(\d+)$/, async (ctx) => {
+    const sessionId = parseInt(ctx.match[1]);
+    const user = db.select().from(users).where(eq(users.userId, ctx.from.id)).get();
+    if (!user?.isAdmin) return ctx.answerCallbackQuery({ text: '⛔', show_alert: true });
+
+    const panel = buildRemovePlayerPanel(sessionId);
+    await ctx.answerCallbackQuery();
+    try { await ctx.deleteMessage(); } catch { /* bỏ qua */ }
+    await ctx.reply(panel.text, {
+      parse_mode: 'HTML',
+      reply_markup: panel.keyboard,
+    });
+  });
+
+  // ─── Xóa 1 người khỏi buổi ──────────────────────────────────
+  bot.callbackQuery(/^remove_player:(\d+):(\d+)$/, async (ctx) => {
+    const sessionId = parseInt(ctx.match[1]);
+    const targetId = parseInt(ctx.match[2]);
+    const user = db.select().from(users).where(eq(users.userId, ctx.from.id)).get();
+    if (!user?.isAdmin) return ctx.answerCallbackQuery({ text: '⛔', show_alert: true });
+
+    const targetUser = db.select().from(users).where(eq(users.userId, targetId)).get();
+    const result = sessionService.adminRemovePlayer(sessionId, targetId);
+    if (!result.ok) {
+      await ctx.answerCallbackQuery({ text: `❌ ${result.reason}`, show_alert: true });
+      return;
+    }
+
+    await refreshSessionMessage(bot, sessionId);
+    await ctx.answerCallbackQuery({
+      text: `✅ Đã xóa ${targetUser?.fullName ?? `User#${targetId}`} khỏi buổi.`,
+      show_alert: false,
+    });
+
+    const panel = buildRemovePlayerPanel(sessionId);
+    try {
+      await ctx.editMessageText(panel.text, {
+        parse_mode: 'HTML',
+        reply_markup: panel.keyboard,
+      });
+    } catch {
+      // Bỏ qua nếu message không còn edit được
+    }
+  });
+
   // ─── Xác nhận xóa buổi ───────────────────────────────────────
   bot.callbackQuery(/^confirm_delete:(\d+)$/, async (ctx) => {
     const sessionId = parseInt(ctx.match[1]);
@@ -546,6 +697,67 @@ export function registerCallbackHandlers(bot: Bot): void {
     await ctx.answerCallbackQuery({ text: `✅ Đã xóa buổi #${sessionId}.`, show_alert: true });
     try { await ctx.deleteMessage(); } catch { /* bỏ qua */ }
     await ctx.reply(`✅ Đã xóa buổi #${sessionId}.`, { reply_markup: adminKeyboard });
+  });
+
+  // ─── Chọn buổi để sửa thông tin ─────────────────────────────
+  bot.callbackQuery(/^edit_select:(\d+)$/, async (ctx) => {
+    const sessionId = parseInt(ctx.match[1]);
+    const user = db.select().from(users).where(eq(users.userId, ctx.from.id)).get();
+    if (!user?.isAdmin) return ctx.answerCallbackQuery({ text: '⛔', show_alert: true });
+
+    const session = sessionService.getSession(sessionId);
+    if (!session) return ctx.answerCallbackQuery({ text: 'Buổi không tồn tại.', show_alert: true });
+    if (session.status !== 'open') return ctx.answerCallbackQuery({ text: 'Chỉ sửa được buổi đang mở.', show_alert: true });
+
+    const emoji = sessionTypeEmoji(session.sessionType);
+    const dateStr = formatDate(session.sessionDate);
+    const timeStr = session.sessionTime ?? '–';
+    const venueStr = session.venue ?? '–';
+
+    const kb = new InlineKeyboard()
+      .text(`📅 Ngày  (${dateStr})`, `edit_field:${sessionId}:date`).row()
+      .text(`⏰ Giờ  (${timeStr})`, `edit_field:${sessionId}:time`).row()
+      .text(`📍 Sân  (${venueStr})`, `edit_field:${sessionId}:venue`).row()
+      .text(`👥 Số suất  (${session.maxSlots})`, `edit_field:${sessionId}:maxslots`).row()
+      .text('❌ Đóng', 'cancel_flow');
+
+    await ctx.answerCallbackQuery();
+    try { await ctx.deleteMessage(); } catch { /* bỏ qua */ }
+    await ctx.reply(
+      `✏️ <b>SỬA BUỔI #${sessionId}</b>\n${emoji} ${session.sessionType.toUpperCase()} ${dateStr}\n\nChọn thông tin cần sửa:`,
+      { parse_mode: 'HTML', reply_markup: kb }
+    );
+  });
+
+  // ─── Chọn trường cần sửa ─────────────────────────────────────
+  bot.callbackQuery(/^edit_field:(\d+):(date|time|venue|maxslots)$/, async (ctx) => {
+    const sessionId = parseInt(ctx.match[1]);
+    const field = ctx.match[2] as 'date' | 'time' | 'venue' | 'maxslots';
+    const userId = ctx.from.id;
+    const user = db.select().from(users).where(eq(users.userId, userId)).get();
+    if (!user?.isAdmin) return ctx.answerCallbackQuery({ text: '⛔', show_alert: true });
+
+    const session = sessionService.getSession(sessionId);
+    if (!session) return ctx.answerCallbackQuery({ text: 'Buổi không tồn tại.', show_alert: true });
+    if (session.status !== 'open') return ctx.answerCallbackQuery({ text: 'Chỉ sửa được buổi đang mở.', show_alert: true });
+
+    const stepMap = {
+      date: 'edit_session_date',
+      time: 'edit_session_time',
+      venue: 'edit_session_venue',
+      maxslots: 'edit_session_maxslots',
+    } as const;
+    const promptMap: Record<string, string> = {
+      date: `📅 Nhập ngày mới (DD/MM/YYYY hoặc YYYY-MM-DD):\nHiện tại: <b>${formatDate(session.sessionDate)}</b>`,
+      time: `⏰ Nhập giờ mới (ví dụ: <code>18:30</code>) hoặc <code>-</code> để xóa:\nHiện tại: <b>${session.sessionTime ?? '–'}</b>`,
+      venue: `📍 Nhập tên sân mới hoặc <code>-</code> để xóa:\nHiện tại: <b>${session.venue ?? '–'}</b>`,
+      maxslots: `👥 Nhập số suất mới (2–50):\nHiện tại: <b>${session.maxSlots}</b>`,
+    };
+
+    conv.setState(userId, { step: stepMap[field], sessionId });
+    await ctx.answerCallbackQuery();
+    try { await ctx.deleteMessage(); } catch { /* bỏ qua */ }
+    await ctx.reply(promptMap[field] + '\n\nGõ /cancel để hủy.', { parse_mode: 'HTML' });
   });
 
 }

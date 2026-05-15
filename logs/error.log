@@ -1,0 +1,6 @@
+2026-05-12 17:08:41: [Bot] Telegram API error (244924945): Bad Request: chat not found
+2026-05-12 17:09:42: [Bot] Telegram API error (244924953): Bad Request: chat not found
+2026-05-12 17:11:00: [Bot] Telegram API error (244924963): Bad Request: chat not found
+2026-05-13 10:32:09: [Bot] Telegram API error (244925106): Bad Request: chat not found
+2026-05-13 10:44:05: [Bot] Telegram API error (244925118): Bad Request: chat not found
+2026-05-15 09:49:31: [createSession] Không gửi được vào group (chatId=-1647776272): Bad Request: chat not found

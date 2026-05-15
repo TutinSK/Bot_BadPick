@@ -51,6 +51,23 @@ export function getSession(sessionId: number): Session | undefined {
     .get();
 }
 
+// ─── Sửa thông tin buổi (chỉ khi còn open) ───────────────────
+export function updateSessionInfo(
+  sessionId: number,
+  fields: Partial<{
+    sessionDate: string;
+    sessionTime: string | null;
+    venue: string | null;
+    maxSlots: number;
+  }>
+): { ok: true } | { ok: false; reason: string } {
+  const session = getSession(sessionId);
+  if (!session) return { ok: false, reason: 'Buổi không tồn tại.' };
+  if (session.status !== 'open') return { ok: false, reason: 'Chỉ có thể sửa buổi đang mở (chưa chốt).' };
+  db.update(sessions).set(fields).where(eq(sessions.sessionId, sessionId)).run();
+  return { ok: true };
+}
+
 // ─── Lấy danh sách buổi đang mở ───────────────────────────────
 export function getOpenSessions(): Session[] {
   return db

@@ -1,4 +1,4 @@
-import { Bot } from 'grammy';
+import { Bot, InlineKeyboard } from 'grammy';
 import { eq } from 'drizzle-orm';
 import { db } from '../db';
 import { users } from '../db/schema';
@@ -19,6 +19,46 @@ import {
   paymentStatusKeyboard,
 } from '../keyboards/inline';
 import { parseDate, parseSessionType, parseAmount } from '../utils/validators';
+
+const PAGE_SIZE = 8;
+
+export function buildUserListMsg(
+  allUsers: { userId: number; fullName: string; username: string | null; isAdmin: number; isBanned: number }[],
+  page: number = 0
+): { text: string; keyboard: InlineKeyboard } {
+  const totalPages = Math.ceil(allUsers.length / PAGE_SIZE);
+  const safePage = Math.max(0, Math.min(page, totalPages - 1));
+  const slice = allUsers.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+
+  let text = `👥 <b>DANH SÁCH USERS (${allUsers.length})</b>`;
+  if (totalPages > 1) text += ` — trang ${safePage + 1}/${totalPages}`;
+  text += `\n\n`;
+
+  const keyboard = new InlineKeyboard();
+  slice.forEach((u) => {
+    const adminBadge = u.isAdmin ? ' 🔑' : '';
+    const bannedLabel = u.isBanned ? ' <b>[ĐÃ BAN ⛔]</b>' : '';
+    const username = u.username ? ` @${u.username}` : '';
+    text += `• <b>${u.fullName}</b>${username}${adminBadge}${bannedLabel}\n`;
+    text += `  ID: <code>${u.userId}</code>\n`;
+    if (u.isBanned) {
+      keyboard.text(`✅ Unban: ${u.fullName}`, `unban_user:${u.userId}`).row();
+    } else {
+      keyboard.text(`⛔ Ban: ${u.fullName}`, `ban_user:${u.userId}`).row();
+    }
+  });
+
+  // Nút phân trang
+  if (totalPages > 1) {
+    const prevBtn = safePage > 0 ? `◀️ Trước` : `·`;
+    const nextBtn = safePage < totalPages - 1 ? `Tiếp ▶️` : `·`;
+    keyboard.row()
+      .text(prevBtn, safePage > 0 ? `listusers_page:${safePage - 1}` : `noop`)
+      .text(nextBtn, safePage < totalPages - 1 ? `listusers_page:${safePage + 1}` : `noop`);
+  }
+
+  return { text, keyboard };
+}
 
 export function registerAdminHandlers(bot: Bot): void {
   // ─── /newsession <type> <date> [venue] ────────────────────────
@@ -527,15 +567,68 @@ export function registerAdminHandlers(bot: Bot): void {
       return;
     }
 
-    let msg = `👥 <b>DANH SÁCH USERS (${allUsers.length})</b>\n\n`;
-    allUsers.forEach((u) => {
-      const adminBadge = u.isAdmin ? ' 🔑' : '';
-      const bannedBadge = u.isBanned ? ' ⛔' : '';
-      const username = u.username ? ` @${u.username}` : '';
-      msg += `• <b>${u.fullName}</b>${username}${adminBadge}${bannedBadge}\n`;
-      msg += `  ID: <code>${u.userId}</code>\n`;
-    });
+    const { text, keyboard } = buildUserListMsg(allUsers, 0);
+    await ctx.reply(text, { parse_mode: 'HTML', reply_markup: keyboard });
+  });
 
-    await ctx.reply(msg, { parse_mode: 'HTML' });
+  // ─── /ban <user_id> (lệnh văn bản, nút inline xử lý qua callback) ────────
+  bot.command('ban', adminOnly, async (ctx) => {
+    const args = (ctx.message?.text ?? '').split(/\s+/).slice(1);
+    const userId = parseInt(args[0] ?? '');
+
+    if (isNaN(userId)) {
+      await ctx.reply('Dùng: /ban <user_id>\nVí dụ: /ban 123456789');
+      return;
+    }
+
+    if (userId === ctx.from!.id) {
+      await ctx.reply('❌ Không thể tự ban chính mình.');
+      return;
+    }
+
+    const targetUser = db.select().from(users).where(eq(users.userId, userId)).get();
+    if (!targetUser) {
+      await ctx.reply(`❌ Không tìm thấy user ID <code>${userId}</code>.`, { parse_mode: 'HTML' });
+      return;
+    }
+    if (targetUser.isBanned) {
+      await ctx.reply(`⚠️ User <b>${targetUser.fullName}</b> đã bị ban rồi.`, { parse_mode: 'HTML' });
+      return;
+    }
+
+    db.update(users).set({ isBanned: 1 }).where(eq(users.userId, userId)).run();
+
+    await ctx.reply(
+      `⛔ Đã ban <b>${targetUser.fullName}</b> (ID: <code>${userId}</code>).\nUser này không thể dùng bot nữa.`,
+      { parse_mode: 'HTML' }
+    );
+  });
+
+  // ─── /unban <user_id> ─────────────────────────────────────────
+  bot.command('unban', adminOnly, async (ctx) => {
+    const args = (ctx.message?.text ?? '').split(/\s+/).slice(1);
+    const userId = parseInt(args[0] ?? '');
+
+    if (isNaN(userId)) {
+      await ctx.reply('Dùng: /unban <user_id>\nVí dụ: /unban 123456789');
+      return;
+    }
+
+    const targetUser = db.select().from(users).where(eq(users.userId, userId)).get();
+    if (!targetUser) {
+      await ctx.reply(`❌ Không tìm thấy user ID <code>${userId}</code>.`, { parse_mode: 'HTML' });
+      return;
+    }
+    if (!targetUser.isBanned) {
+      await ctx.reply(`⚠️ User <b>${targetUser.fullName}</b> không bị ban.`, { parse_mode: 'HTML' });
+      return;
+    }
+
+    db.update(users).set({ isBanned: 0 }).where(eq(users.userId, userId)).run();
+
+    await ctx.reply(
+      `✅ Đã unban <b>${targetUser.fullName}</b> (ID: <code>${userId}</code>).\nUser này có thể dùng bot lại.`,
+      { parse_mode: 'HTML' }
+    );
   });
 }

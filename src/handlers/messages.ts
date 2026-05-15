@@ -23,6 +23,7 @@ import {
 } from '../keyboards/reply';
 import { parseDate, parseAmount, parseTime } from '../utils/validators';
 import { inArray } from 'drizzle-orm';
+import { buildUserListMsg } from './admin';
 
 export function registerMessageHandlers(bot: Bot): void {
   bot.on('message:text', async (ctx) => {
@@ -173,6 +174,21 @@ export function registerMessageHandlers(bot: Bot): void {
       return;
     }
 
+    if (text === '✏️ Sửa buổi') {
+      const openSessions = db
+        .select()
+        .from(sessions)
+        .where(eq(sessions.status, 'open'))
+        .all();
+      if (openSessions.length === 0) {
+        await ctx.reply('Không có buổi nào đang mở để sửa.');
+        return;
+      }
+      const kb = selectSessionKeyboard(openSessions, 'edit_select');
+      await ctx.reply('Chọn buổi cần sửa thông tin:', { reply_markup: kb });
+      return;
+    }
+
     if (text === '🔒 Chốt danh sách') {
       const openSessions = db
         .select()
@@ -224,16 +240,8 @@ export function registerMessageHandlers(bot: Bot): void {
         await ctx.reply('Chưa có user nào.');
         return;
       }
-      let msg = `👥 <b>DANH SÁCH USERS (${allUsers.length})</b>\n\n`;
-      const userKb = new InlineKeyboard();
-      allUsers.forEach((u) => {
-        const adminBadge = u.isAdmin ? ' 🔑' : '';
-        const username = u.username ? ` @${u.username}` : '';
-        msg += `• <b>${u.fullName}</b>${username}${adminBadge}\n`;
-        msg += `  ID: <code>${u.userId}</code>\n`;
-        userKb.text(`🗑️ Xóa ${u.fullName}`, `delete_user:${u.userId}`).row();
-      });
-      await ctx.reply(msg, { parse_mode: 'HTML', reply_markup: userKb });
+      const { text: msg, keyboard } = buildUserListMsg(allUsers, 0);
+      await ctx.reply(msg, { parse_mode: 'HTML', reply_markup: keyboard });
       return;
     }
 
@@ -274,7 +282,7 @@ export function registerMessageHandlers(bot: Bot): void {
 
 const BUTTON_TEXTS = [
   '📋 Xem buổi', '💸 Báo đã CK', '💰 Công nợ',
-  '➕ Tạo buổi', '🔒 Chốt danh sách', '💵 Nhập chi phí',
+  '➕ Tạo buổi', '✏️ Sửa buổi', '🔒 Chốt danh sách', '💵 Nhập chi phí',
   '👥 Danh sách users', '💳 Nạp quỹ', '📣 Nhắc đóng quỹ tháng', '✉️ Gửi tin nhắn',
 ];
 
@@ -421,8 +429,20 @@ async function handleConversationStep(
 
     // Đăng thông báo vào nhóm
     const groupMsg = formatSessionMessage(session, [], 0);
-    const sent = await bot.api.sendMessage(chatId, groupMsg, { parse_mode: 'HTML' });
-    sessionService.updateSessionMessage(session.sessionId, sent.message_id, chatId);
+    const groupKb = groupSessionKeyboard(session.sessionId);
+    try {
+      const sent = await bot.api.sendMessage(chatId, groupMsg, {
+        parse_mode: 'HTML',
+        reply_markup: groupKb,
+      });
+      sessionService.updateSessionMessage(session.sessionId, sent.message_id, chatId);
+    } catch (groupErr: any) {
+      console.error(`[createSession] Không gửi được vào group (chatId=${chatId}):`, groupErr?.description ?? groupErr);
+      await ctx.reply(
+        `⚠️ Đã tạo buổi #${session.sessionId} nhưng <b>không gửi được vào group</b> (${groupErr?.description ?? 'lỗi không xác định'}).\nKiểm tra lại GROUP_CHAT_ID và quyền bot trong group.`,
+        { parse_mode: 'HTML', reply_markup: adminKeyboard }
+      );
+    }
 
     await ctx.reply(
       `✅ Đã tạo buổi #${session.sessionId} (${emoji} ${state.sessionType.toUpperCase()} ${dateStr}, tối đa ${maxSlots} người).`,
@@ -658,6 +678,75 @@ async function handleConversationStep(
     }
     return;
   }
+
+  // ─── Sửa buổi: nhập ngày mới ─────────────────────────────────
+  if (state.step === 'edit_session_date') {
+    const sessionDate = parseDate(text) ?? parseViDate(text);
+    if (!sessionDate) {
+      await ctx.reply('Ngày không hợp lệ. Nhập lại (YYYY-MM-DD hoặc DD/MM/YYYY):\nGõ /cancel để hủy.');
+      return;
+    }
+    conv.clearState(userId);
+    const r = sessionService.updateSessionInfo(state.sessionId, { sessionDate });
+    if (!r.ok) { await ctx.reply(`❌ ${r.reason}`, { reply_markup: adminKeyboard }); return; }
+    await ctx.reply(`✅ Đã cập nhật ngày → <b>${formatDate(sessionDate)}</b>.`, { parse_mode: 'HTML', reply_markup: adminKeyboard });
+    await refreshEditedSession(bot, state.sessionId);
+    return;
+  }
+
+  // ─── Sửa buổi: nhập giờ mới ──────────────────────────────────
+  if (state.step === 'edit_session_time') {
+    const sessionTime = text === '-' ? null : parseTime(text);
+    if (text !== '-' && sessionTime === null) {
+      await ctx.reply('Giờ không hợp lệ. Nhập lại (ví dụ: <code>18:30</code>) hoặc gửi <code>-</code> để xóa:\nGõ /cancel để hủy.', { parse_mode: 'HTML' });
+      return;
+    }
+    conv.clearState(userId);
+    const r = sessionService.updateSessionInfo(state.sessionId, { sessionTime });
+    if (!r.ok) { await ctx.reply(`❌ ${r.reason}`, { reply_markup: adminKeyboard }); return; }
+    await ctx.reply(`✅ Đã cập nhật giờ → <b>${sessionTime ?? '(không có)'}</b>.`, { parse_mode: 'HTML', reply_markup: adminKeyboard });
+    await refreshEditedSession(bot, state.sessionId);
+    return;
+  }
+
+  // ─── Sửa buổi: nhập sân mới ──────────────────────────────────
+  if (state.step === 'edit_session_venue') {
+    const venue = text === '-' ? null : text;
+    conv.clearState(userId);
+    const r = sessionService.updateSessionInfo(state.sessionId, { venue });
+    if (!r.ok) { await ctx.reply(`❌ ${r.reason}`, { reply_markup: adminKeyboard }); return; }
+    await ctx.reply(`✅ Đã cập nhật sân → <b>${venue ?? '(không có)'}</b>.`, { parse_mode: 'HTML', reply_markup: adminKeyboard });
+    await refreshEditedSession(bot, state.sessionId);
+    return;
+  }
+
+  // ─── Sửa buổi: nhập số suất mới ──────────────────────────────
+  if (state.step === 'edit_session_maxslots') {
+    const maxSlots = parseInt(text);
+    if (isNaN(maxSlots) || maxSlots < 2 || maxSlots > 50) {
+      await ctx.reply('Số không hợp lệ. Nhập số từ 2–50:\nGõ /cancel để hủy.');
+      return;
+    }
+    conv.clearState(userId);
+    const r = sessionService.updateSessionInfo(state.sessionId, { maxSlots });
+    if (!r.ok) { await ctx.reply(`❌ ${r.reason}`, { reply_markup: adminKeyboard }); return; }
+    await ctx.reply(`✅ Đã cập nhật số suất → <b>${maxSlots}</b>.`, { parse_mode: 'HTML', reply_markup: adminKeyboard });
+    await refreshEditedSession(bot, state.sessionId);
+    return;
+  }
+}
+
+/** Refresh tin nhắn buổi trong group sau khi sửa thông tin */
+async function refreshEditedSession(bot: Bot, sessionId: number): Promise<void> {
+  const session = sessionService.getSession(sessionId);
+  if (!session || !session.messageId || !session.chatId) return;
+  const count = sessionService.getRegisteredCount(sessionId);
+  const players = sessionService.getRegisteredPlayers(sessionId, ['registered', 'finalized']);
+  const names = players.map((p) => p.user.fullName + (p.reg.guestCount ? ` +${p.reg.guestCount}` : ''));
+  const newText = formatSessionMessage(session, names, count);
+  try {
+    await bot.api.editMessageText(session.chatId, session.messageId, newText, { parse_mode: 'HTML' });
+  } catch { /* bỏ qua nếu không đổi */ }
 }
 
 function isAdmin(userId: number): boolean {

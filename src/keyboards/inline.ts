@@ -13,6 +13,7 @@ export function groupSessionKeyboard(
     .text('❌ Hủy', `cancel:${sessionId}`).row()
     .text('📋 Xem DS', `view:${sessionId}`);
   if (showDelete) {
+    kb.row().text('➖ Xóa người', `remove_select:${sessionId}`);
     kb.row().text('🗑️ Xóa buổi này', `delete_select:${sessionId}`);
   }
   return kb;
@@ -33,6 +34,7 @@ export function sessionKeyboard(
   }
   kb.text('📋 Xem DS', `view:${sessionId}`);
   if (showDelete) {
+    kb.row().text('➖ Xóa người', `remove_select:${sessionId}`);
     kb.row().text('🗑️ Xóa buổi này', `delete_select:${sessionId}`);
   }
   return kb;

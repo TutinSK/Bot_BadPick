@@ -10,7 +10,11 @@ export type ConvState =
   | { step: 'register_guests'; sessionId: number; maxGuests: number }
   | { step: 'remind_fund_amount' }
   | { step: 'deduct_amount'; target: number }
-  | { step: 'broadcast_message'; target: 'all' | number };
+  | { step: 'broadcast_message'; target: 'all' | number }
+  | { step: 'edit_session_date'; sessionId: number }
+  | { step: 'edit_session_time'; sessionId: number }
+  | { step: 'edit_session_venue'; sessionId: number }
+  | { step: 'edit_session_maxslots'; sessionId: number };
 
 // userId → state hiện tại
 const states = new Map<number, ConvState>();

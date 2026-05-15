@@ -343,8 +343,7 @@ export function resetAllBalancesTo(amount: number): number {
 export function deleteUser(userId: number): { ok: boolean; fullName?: string } {
   const user = db.select().from(users).where(eq(users.userId, userId)).get();
   if (!user) return { ok: false };
-  db.delete(payments).where(eq(payments.userId, userId)).run();
-  db.delete(registrations).where(eq(registrations.userId, userId)).run();
-  db.delete(users).where(eq(users.userId, userId)).run();
+  // Soft-delete: ban thay vì xóa khỏi DB để giữ lịch sử và chặn tái đăng ký
+  db.update(users).set({ isBanned: 1 }).where(eq(users.userId, userId)).run();
   return { ok: true, fullName: user.fullName };
 }

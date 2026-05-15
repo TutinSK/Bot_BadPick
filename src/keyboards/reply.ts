@@ -12,7 +12,7 @@ export const userKeyboard = new Keyboard()
 /** Bàn phím thường trú cho admin */
 export const adminKeyboard = new Keyboard()
   .text('➕ Tạo buổi').text('🔒 Chốt danh sách').row()
-  .text('📋 Xem buổi').text('💵 Nhập chi phí').row()
+  .text('✏️ Sửa buổi').text('📋 Xem buổi').text('💵 Nhập chi phí').row()
   .text('💰 Công nợ').text('💸 Báo đã CK').row()
   .text('💳 Nạp quỹ').text('👥 Danh sách users').row()
   .text('📣 Nhắc đóng quỹ tháng').text('✉️ Gửi tin nhắn').row()
@@ -33,7 +33,7 @@ const STATUS_SHORT: Record<string, string> = {
 /** Chọn buổi để thực hiện action */
 export function selectSessionKeyboard(
   sessions: Session[],
-  action: 'finalize_select' | 'cost_select' | 'paystatus_select' | 'delete_select'
+  action: 'finalize_select' | 'cost_select' | 'paystatus_select' | 'delete_select' | 'edit_select'
 ): InlineKeyboard {
   const kb = new InlineKeyboard();
   sessions.forEach((s) => {

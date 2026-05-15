@@ -65,6 +65,13 @@ export function registerUserHandlers(bot: Bot): void {
       })
       .run();
 
+    // Kiểm tra sau khi upsert — nếu bị ban thì chặn
+    const savedUser = db.select().from(users).where(eq(users.userId, tgUser.id)).get();
+    if (savedUser?.isBanned) {
+      await ctx.reply('⛔ Tài khoản của bạn đã bị chặn. Liên hệ admin để được hỗ trợ.');
+      return;
+    }
+
     const isAdmin = config.ADMIN_IDS.includes(tgUser.id);
     let msg = `🏸 Chào <b>${fullName}</b>! Đã đăng ký thành công.\n\n`;
     msg += isAdmin
@@ -144,7 +151,7 @@ export function registerUserHandlers(bot: Bot): void {
     for (const session of viewSessions) {
       const count = sessionService.getRegisteredCount(session.sessionId);
       const players = sessionService.getRegisteredPlayers(session.sessionId, ['registered', 'finalized']);
-      const names = players.map((p) => p.user.fullName);
+      const names = players.map((p) => p.user.fullName + (p.reg.guestCount ? ` +${p.reg.guestCount}` : ''));
       const msg = formatSessionMessage(session, names, count);
       const isRegistered = sessionService.isUserRegistered(session.sessionId, tgUser.id);
 
